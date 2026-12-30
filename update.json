@@ -1,0 +1,12 @@
+{
+  "name": "tigr_facedetect",
+  "description": "Face detection (RetinaFace) and 98 point facial landmarks (FAN) on ONNX Runtime.",
+  "summary": "Find faces, five-point and 98/68-point landmarks in BGR pictures with caller-supplied ONNX models.",
+  "domain": "vision",
+  "use_when": "Detect faces or facial landmarks from Tigr without Python.",
+  "keywords": ["face detection", "facial landmarks", "retinaface", "fan", "wflw", "nms", "onnx"],
+  "latest": "",
+  "versions": {},
+  "imports": ["facedetect"],
+  "verified_targets": ["windows-x64"]
+}

@@ -1,0 +1,76 @@
+"""WFLW-98 landmarks: peaks of the heatmaps of a FAN network, and the 98 -> 68 point layout."""
+
+
+def _quarter(v: float) -> float:
+    return 0.25 if v > 0.0 else (-0.25 if v < 0.0 else 0.0)
+
+
+def heatmap_points(maps: list[float], count: int, side: int) -> list[float]:
+    """facexlib's calculate_points: the peak of each of `count` side x side maps, moved a quarter
+    pixel towards the higher neighbour, plus one half. x, y per map in heatmap pixels. Raises
+    ValueError."""
+    cells: int = side * side
+    if count < 1 or side < 2 or len(maps) != count * cells:
+        raise ValueError("facedetect: unexpected heatmap size")
+    peaks: list[int] = []
+    low: bool = False
+    high: bool = False
+    for n in range(count):
+        best: int = 0
+        base: int = n * cells
+        top: float = maps[base]
+        for i in range(1, cells):
+            v: float = maps[base + i]
+            if v > top:
+                top = v
+                best = i
+        peaks.append(best)
+        # facexlib decides these two edge cases for all maps at once
+        if best + side >= cells:
+            low = True
+        if best - side <= 0:
+            high = True
+    out: list[float] = []
+    for n in range(count):
+        p: int = peaks[n]
+        base: int = n * cells
+        right: float = maps[base + min(p + 1, cells - 1)]
+        left: float = maps[base + (p - 1 if p > 0 else cells - 1)]
+        below: float = maps[base + (cells - 1 if low else p + side)]
+        above: float = maps[base + (0 if high else p - side)]
+        out.append(float(p % side) + _quarter(right - left) + 0.5)
+        out.append(float(p // side) + _quarter(below - above) + 0.5)
+    return out
+
+
+def points_98_to_68(p: list[float]) -> list[float]:
+    """facexlib's landmark_98_to_68 on x, y pairs: WFLW layout to the 68 point iBUG layout. Raises
+    ValueError."""
+    if len(p) != 196:
+        raise ValueError("facedetect: 98 points expected")
+    # for each of the 68 points, the one or two WFLW points whose mean it is
+    a: list[int] = []
+    b: list[int] = []
+    for i in range(17):
+        a.append(i * 2)
+        b.append(i * 2)
+    brows_a: list[int] = [33, 34, 35, 36, 37, 42, 43, 44, 45, 46]
+    brows_b: list[int] = [33, 41, 40, 39, 38, 50, 49, 48, 47, 46]
+    for i in range(10):
+        a.append(brows_a[i])
+        b.append(brows_b[i])
+    for i in range(51, 60):
+        a.append(i)
+        b.append(i)
+    eyes: list[int] = [60, 61, 63, 64, 65, 67, 68, 69, 71, 72, 73, 75]
+    for i in eyes:
+        a.append(i)
+        b.append(i)
+    for i in range(76, 96):
+        a.append(i)
+        b.append(i)
+    out: list[float] = []
+    for i in range(68):
+        for c in range(2):
+            out.append((p[a[i] * 2 + c] + p[b[i] * 2 + c]) / 2.0)
+    return out

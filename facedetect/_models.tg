@@ -1,0 +1,157 @@
+"""The two networks on ONNX Runtime. Pictures are tightly packed 8-bit BGR, rows top down.
+
+Detector (RetinaFace):  "image" 1x3xHxW, BGR minus (104, 117, 123) -> loc 1xNx4, conf 1xNx2 (softmax),
+                        landms 1xNx10
+Landmarks (FAN-98):     "image" 1x3x256x256, RGB / 255 -> heatmaps 1x98x64x64"""
+
+from onnxruntime import Session, Tensor, FLOAT32
+from pixels import resize_linear, crop_interleaved
+from ._decode import Face, Box, decode_faces, largest, pixel_box
+from ._landmarks import heatmap_points
+
+
+def detector_input(image: bytearray, width: int, height: int) -> list[float]:
+    """The detector's planar input values. Raises ValueError."""
+    n: int = width * height
+    if width < 1 or height < 1 or len(image) < n * 3:
+        raise ValueError("facedetect: the picture is smaller than width x height x 3")
+    out: list[float] = []
+    out.resize(n * 3)
+    green: int = n
+    red: int = 2 * n
+    at: int = 0
+    for i in range(n):
+        out[i] = float(int(image[at]) - 104)
+        out[green + i] = float(int(image[at + 1]) - 117)
+        out[red + i] = float(int(image[at + 2]) - 123)
+        at += 3
+    return out
+
+
+def _tensor(height: int, width: int) -> Tensor:
+    t: Tensor = Tensor("image", FLOAT32)
+    t.shape.append(1)
+    t.shape.append(3)
+    t.shape.append(height)
+    t.shape.append(width)
+    return t
+
+
+class FaceDetector:
+    """A loaded detector. Call close() when done. One thread at a time."""
+
+    session: Session
+    threshold: float
+    overlap: float
+    max_side: int
+
+    def __init__(self, dll_path: str, model_path: str, threads: int = 8, max_side: int = 0) -> None:
+        """`max_side` > 0 shrinks longer pictures to that many pixels before detection: much faster,
+        boxes within a few pixels, faces under about 16 * size / max_side pixels are lost. 0 runs at
+        full size. `threads` is ONNX Runtime's intra-op count (0 = its own choice, which is slow on
+        machines with many cores). Raises OrtError."""
+        self.threshold = 0.9
+        self.overlap = 0.4
+        self.max_side = max_side
+        self.session = Session(dll_path, model_path, threads)
+
+    def detect(self, image: bytearray, width: int, height: int) -> list[Face]:
+        """Faces above `threshold`, best first, in picture pixels. Raises OrtError or ValueError."""
+        w: int = width
+        h: int = height
+        longest: int = max(width, height)
+        input: Tensor = Tensor("image", FLOAT32)
+        if self.max_side > 0 and longest > self.max_side:
+            w = max(1, (width * self.max_side + longest // 2) // longest)
+            h = max(1, (height * self.max_side + longest // 2) // longest)
+            small: bytearray = resize_linear(image, width, height, width * 3, 3, w, h)
+            input = _tensor(h, w)
+            input.floats = detector_input(small, w, h)
+        else:
+            input = _tensor(h, w)
+            input.floats = detector_input(image, w, h)
+        feeds: list[Tensor] = []
+        feeds.append(input)
+        out: list[Tensor] = self.session.run(feeds)
+        found: list[Face] = decode_faces(out[0].floats, out[1].floats, out[2].floats, w, h, self.threshold, self.overlap)
+        if w != width or h != height:
+            sx: float = float(width) / float(w)
+            sy: float = float(height) / float(h)
+            for i in range(len(found)):
+                f: Face = found[i]
+                f.x1 = f.x1 * sx
+                f.y1 = f.y1 * sy
+                f.x2 = f.x2 * sx
+                f.y2 = f.y2 * sy
+                for p in range(5):
+                    f.points5[p * 2] = f.points5[p * 2] * sx
+                    f.points5[p * 2 + 1] = f.points5[p * 2 + 1] * sy
+        return found
+
+    def close(self) -> None:
+        self.session.close()
+
+
+class Landmarker:
+    """A loaded 98 point landmark network. Call close() when done. One thread at a time."""
+
+    session: Session
+
+    def __init__(self, dll_path: str, model_path: str, threads: int = 8) -> None:
+        """Raises OrtError."""
+        self.session = Session(dll_path, model_path, threads)
+
+    def points(self, image: bytearray, width: int, height: int, box: Box) -> list[float]:
+        """The 98 landmarks (x, y pairs, picture pixels) of the face in `box`, which lies inside the
+        picture. Raises OrtError or ValueError."""
+        w: int = box.x2 - box.x1
+        h: int = box.y2 - box.y1
+        part: bytearray = crop_interleaved(image, width, height, width * 3, 3, box.x1, box.y1, w, h)
+        small: bytearray = resize_linear(part, w, h, w * 3, 3, 256, 256)
+        input: Tensor = _tensor(256, 256)
+        input.floats.resize(3 * 65536)
+        at: int = 0
+        for i in range(65536):
+            input.floats[i] = float(int(small[at + 2])) / 255.0
+            input.floats[65536 + i] = float(int(small[at + 1])) / 255.0
+            input.floats[131072 + i] = float(int(small[at])) / 255.0
+            at += 3
+        feeds: list[Tensor] = []
+        feeds.append(input)
+        out: list[Tensor] = self.session.run(feeds)
+        found: list[float] = heatmap_points(out[0].floats, 98, 64)
+        for i in range(98):
+            found[i * 2] = found[i * 2] * (float(w) / 64.0) + float(box.x1)
+            found[i * 2 + 1] = found[i * 2 + 1] * (float(h) / 64.0) + float(box.y1)
+        return found
+
+    def close(self) -> None:
+        self.session.close()
+
+
+class LandmarkedFace:
+    face: Face
+    box: Box                    # the detector's box in whole pixels, clipped
+    points98: list[float]
+
+    def __init__(self, face: Face, box: Box, points98: list[float]) -> None:
+        self.face = face
+        self.box = box
+        self.points98 = points98
+
+
+def largest_face(detector: FaceDetector, landmarker: Landmarker, image: bytearray, width: int,
+                 height: int) -> LandmarkedFace | None:
+    """The biggest face and its landmarks; None when there is none. Raises OrtError or ValueError."""
+    found: list[Face] = detector.detect(image, width, height)
+    best: int = largest(found)
+    if best < 0:
+        return None
+    f: Face = found[best]
+    box: Box = pixel_box(f, width, height)
+    if box.x2 <= box.x1 or box.y2 <= box.y1:
+        return None
+    face: Face = Face(f.x1, f.y1, f.x2, f.y2, f.score)
+    for v in f.points5:
+        face.points5.append(v)
+    return LandmarkedFace(face, box, landmarker.points(image, width, height, box))

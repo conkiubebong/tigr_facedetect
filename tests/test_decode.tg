@@ -1,0 +1,103 @@
+"""Anchor decoding, suppression, heatmap peaks and the point layout, without any model; and that
+repeating them does not grow the process.
+  daomai run --path . --path <tigr_pixels> --path <tigr_onnxruntime> tests/test_decode.tg"""
+
+import mem
+from facedetect import Face, Box, pixel_box, nms, largest, anchor_count, decode_faces, heatmap_points, points_98_to_68
+
+_failed: list[int] = [0]
+
+
+@extern("C", dll="kernel32.dll")
+def GetCurrentProcess() -> int:
+    pass
+
+
+@extern("C", dll="kernel32.dll")
+def K32GetProcessMemoryInfo(process: int, counters: int, size: u32) -> i32:
+    pass
+
+
+def private_bytes() -> int:
+    block: int = mem.alloc(80)
+    K32GetProcessMemoryInfo(GetCurrentProcess(), block, u32(80))
+    value: int = mem.read_u64(block + 72)
+    mem.free(block)
+    return value
+
+
+def check(ok: bool, what: str) -> None:
+    if not ok:
+        print("FAIL " + what)
+        _failed[0] += 1
+
+
+def checks() -> None:
+    found: list[Face] = []
+    found.append(Face(0.0, 0.0, 10.0, 10.0, 0.8))
+    found.append(Face(1.0, 1.0, 11.0, 11.0, 0.9))
+    found.append(Face(20.0, 20.0, 60.0, 60.0, 0.7))
+    kept: list[Face] = nms(found, 0.4)
+    check(len(kept) == 2 and kept[0].score == 0.9 and kept[1].score == 0.7, "nms")
+    check(largest(kept) == 1 and largest([]) == -1, "largest")
+    clipped: Box = pixel_box(Face(-3.5, 2.9, 90.0, 40.2, 1.0), 64, 32)
+    check(clipped.x1 == 0 and clipped.y1 == 2 and clipped.x2 == 64 and clipped.y2 == 32, "pixel box")
+
+    # one anchor fires: stride 16, row 1, column 2, the 128 px one of a 64 x 64 picture
+    anchors: int = anchor_count(64, 64)
+    check(anchors == (64 + 16 + 4) * 2, "anchor count")
+    loc: list[float] = []
+    conf: list[float] = []
+    marks: list[float] = []
+    loc.resize(anchors * 4)
+    conf.resize(anchors * 2)
+    marks.resize(anchors * 10)
+    at: int = 128 + (1 * 4 + 2) * 2 + 1
+    conf[at * 2 + 1] = 0.99
+    marks[at * 10 + 4] = 1.0
+    one: list[Face] = decode_faces(loc, conf, marks, 64, 64, 0.9, 0.4)
+    check(len(one) == 1 and abs(one[0].x1 + 24.0) < 0.001 and abs(one[0].y2 - 88.0) < 0.001, "anchor decode")
+    check(abs(one[0].points5[0] - 40.0) < 0.001 and abs(one[0].points5[4] - 52.8) < 0.001, "five points")
+    empty: list[float] = []
+    check(len(decode_faces(loc, conf, empty, 64, 64, 0.999, 0.4)) == 0, "threshold")
+    refused: bool = False
+    try:
+        decode_faces(loc, conf, empty, 65, 64, 0.9, 0.4)
+    except ValueError:
+        refused = True
+    check(refused, "wrong size refused")
+
+    maps: list[float] = []
+    maps.resize(2 * 64 * 64)
+    maps[10 * 64 + 20] = 1.0
+    maps[10 * 64 + 21] = 0.5
+    maps[64 * 64 + 30 * 64 + 40] = 1.0
+    maps[64 * 64 + 29 * 64 + 40] = 0.5
+    p: list[float] = heatmap_points(maps, 2, 64)
+    check(p[0] == 20.75 and p[1] == 10.5 and p[2] == 40.5 and p[3] == 30.25, "heatmap peaks")
+
+    p98: list[float] = []
+    for i in range(98):
+        p98.append(float(i))
+        p98.append(float(i) * 2.0)
+    p68: list[float] = points_98_to_68(p98)
+    check(p68[16 * 2] == 32.0 and p68[18 * 2] == 37.5 and p68[36 * 2] == 60.0 and p68[67 * 2] == 95.0, "98 to 68")
+
+
+def main() -> None:
+    checks()
+    for i in range(3):
+        checks()
+    before: int = private_bytes()
+    for i in range(300):
+        checks()
+    grown: int = private_bytes() - before
+    print("memory: grew " + str(grown // 1024) + " KiB over 300 rounds")
+    check(grown < 4194304, "memory grows")
+    if _failed[0] == 0:
+        print("test_decode OK")
+    else:
+        raise ValueError(str(_failed[0]) + " checks failed")
+
+
+main()

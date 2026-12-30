@@ -1,0 +1,143 @@
+"""RetinaFace (ResNet50 / MobileNet layout) post-processing: anchors, box and five-point decoding,
+non-maximum suppression."""
+
+import math
+
+
+class Face:
+    """One detected face in picture pixels. points5 is x, y of: the eye on the picture's left, the
+    other eye, nose tip, the two mouth corners (empty when the model output was not given)."""
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    score: float
+    points5: list[float]
+
+    def __init__(self, x1: float, y1: float, x2: float, y2: float, score: float) -> None:
+        self.x1 = x1
+        self.y1 = y1
+        self.x2 = x2
+        self.y2 = y2
+        self.score = score
+        self.points5 = []
+
+
+class Box:
+    """Whole pixels, [x1, x2) x [y1, y2)."""
+
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+
+    def __init__(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        self.x1 = x1
+        self.y1 = y1
+        self.x2 = x2
+        self.y2 = y2
+
+
+def pixel_box(face: Face, width: int, height: int) -> Box:
+    """The face's box truncated to whole pixels and clipped to the picture (may be empty)."""
+    return Box(max(int(face.x1), 0), max(int(face.y1), 0), min(int(face.x2), width), min(int(face.y2), height))
+
+
+def overlap(a: Face, b: Face) -> float:
+    """Intersection over union."""
+    w: float = min(a.x2, b.x2) - max(a.x1, b.x1)
+    h: float = min(a.y2, b.y2) - max(a.y1, b.y1)
+    if w <= 0.0 or h <= 0.0:
+        return 0.0
+    both: float = w * h
+    return both / ((a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - both)
+
+
+def nms(found: list[Face], limit: float) -> list[Face]:
+    """Best first; drops a face that overlaps a kept one by more than `limit`."""
+    order: list[int] = []
+    for i in range(len(found)):
+        score: float = found[i].score
+        lo: int = 0
+        hi: int = len(order)
+        while lo < hi:
+            mid: int = (lo + hi) // 2
+            if found[order[mid]].score >= score:
+                lo = mid + 1
+            else:
+                hi = mid
+        order.insert(lo, i)
+    kept: list[Face] = []
+    for i in order:
+        free: bool = True
+        for k in range(len(kept)):
+            if overlap(found[i], kept[k]) > limit:
+                free = False
+                break
+        if free:
+            f: Face = found[i]
+            copy: Face = Face(f.x1, f.y1, f.x2, f.y2, f.score)
+            for v in f.points5:
+                copy.points5.append(v)
+            kept.append(copy)
+    return kept
+
+
+def largest(found: list[Face]) -> int:
+    """Index of the face with the biggest box, -1 for none."""
+    best: int = -1
+    area: float = 0.0
+    for i in range(len(found)):
+        a: float = (found[i].x2 - found[i].x1) * (found[i].y2 - found[i].y1)
+        if best < 0 or a > area:
+            best = i
+            area = a
+    return best
+
+
+def anchor_count(width: int, height: int) -> int:
+    """Two square anchors per cell of the grids with stride 8, 16 and 32."""
+    total: int = 0
+    strides: list[int] = [8, 16, 32]
+    for s in strides:
+        total += ((width + s - 1) // s) * ((height + s - 1) // s) * 2
+    return total
+
+
+def decode_faces(loc: list[float], conf: list[float], landms: list[float], width: int, height: int,
+                 threshold: float, limit: float) -> list[Face]:
+    """RetinaFace outputs for a width x height picture: per anchor 4 values of `loc`, 2 of `conf`
+    (background, face) and 10 of `landms` (may be empty). Faces above `threshold`, best first, after
+    suppression at `limit`. Raises ValueError when the sizes do not fit the picture."""
+    anchors: int = anchor_count(width, height)
+    points: bool = len(landms) != 0
+    if len(loc) != anchors * 4 or len(conf) != anchors * 2 or (points and len(landms) != anchors * 10):
+        raise ValueError("facedetect: the detector returned " + str(len(conf) // 2) + " anchors, expected " + str(anchors))
+    strides: list[int] = [8, 16, 32]
+    sizes: list[float] = [16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
+    found: list[Face] = []
+    at: int = 0
+    for level in range(3):
+        stride: int = strides[level]
+        columns: int = (width + stride - 1) // stride
+        for i in range((height + stride - 1) // stride):
+            for j in range(columns):
+                for a in range(2):
+                    score: float = conf[at * 2 + 1]
+                    if score > threshold:
+                        size: float = sizes[level * 2 + a]
+                        ax: float = (float(j) + 0.5) * float(stride)
+                        ay: float = (float(i) + 0.5) * float(stride)
+                        cx: float = ax + loc[at * 4] * 0.1 * size
+                        cy: float = ay + loc[at * 4 + 1] * 0.1 * size
+                        bw: float = size * math.exp(loc[at * 4 + 2] * 0.2)
+                        bh: float = size * math.exp(loc[at * 4 + 3] * 0.2)
+                        face: Face = Face(cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0, score)
+                        if points:
+                            for p in range(5):
+                                face.points5.append(ax + landms[at * 10 + p * 2] * 0.1 * size)
+                                face.points5.append(ay + landms[at * 10 + p * 2 + 1] * 0.1 * size)
+                        found.append(face)
+                    at += 1
+    return nms(found, limit)

@@ -1,0 +1,9 @@
+work/
+planning/
+__tgcache__/
+modules/
+*.exe
+*.zip
+*.dll
+*.onnx
+*.pth

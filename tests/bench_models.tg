@@ -1,0 +1,72 @@
+"""Times and memory of detection and landmarks on a flat picture.
+  daomai build --release --path . --path <tigr_pixels> --path <tigr_onnxruntime> tests/bench_models.tg -o work/b.exe
+  b.exe <onnxruntime.dll> <retinaface.onnx> <fan.onnx> [threads] [max_side]"""
+
+import sys
+import mem
+from onnxruntime import Tensor
+from facedetect import FaceDetector, Landmarker, Box, Face, detector_input
+
+_WIDTH: int = 576
+_HEIGHT: int = 768
+_ROUNDS: int = 5
+
+
+@extern("C", dll="kernel32.dll", name="GetTickCount64")
+def millis() -> int:
+    pass
+
+
+@extern("C", dll="kernel32.dll")
+def GetCurrentProcess() -> int:
+    pass
+
+
+@extern("C", dll="kernel32.dll")
+def K32GetProcessMemoryInfo(process: int, counters: int, size: u32) -> i32:
+    pass
+
+
+def private_bytes() -> int:
+    block: int = mem.alloc(80)
+    K32GetProcessMemoryInfo(GetCurrentProcess(), block, u32(80))
+    value: int = mem.read_u64(block + 72)
+    mem.free(block)
+    return value
+
+
+def main() -> None:
+    threads: int = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+    side: int = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+    start: int = millis()
+    detector: FaceDetector = FaceDetector(sys.argv[1], sys.argv[2], threads, side)
+    landmarker: Landmarker = Landmarker(sys.argv[1], sys.argv[3], threads)
+    print("threads " + str(threads) + ", max_side " + str(side) + ", load " + str(millis() - start) + " ms")
+    image: bytearray = bytearray(_WIDTH * _HEIGHT * 3)
+    for i in range(len(image)):
+        image[i] = u8(90)
+    start = millis()
+    for i in range(_ROUNDS):
+        detector_input(image, _WIDTH, _HEIGHT)
+    print("detector input " + str((millis() - start) // _ROUNDS) + " ms")
+    detector.detect(image, _WIDTH, _HEIGHT)
+    start = millis()
+    for i in range(_ROUNDS):
+        detector.detect(image, _WIDTH, _HEIGHT)
+    print("detect " + str(_WIDTH) + "x" + str(_HEIGHT) + " " + str((millis() - start) // _ROUNDS) + " ms")
+    box: Box = Box(150, 200, 420, 560)
+    landmarker.points(image, _WIDTH, _HEIGHT, box)
+    start = millis()
+    for i in range(_ROUNDS):
+        landmarker.points(image, _WIDTH, _HEIGHT, box)
+    print("landmarks " + str((millis() - start) // _ROUNDS) + " ms")
+    before: int = private_bytes()
+    for i in range(10):
+        detector.detect(image, _WIDTH, _HEIGHT)
+        landmarker.points(image, _WIDTH, _HEIGHT, box)
+    print("memory: grew " + str((private_bytes() - before) // 1024) + " KiB over 10 more rounds, " + str(private_bytes() // 1048576) + " MiB")
+    detector.close()
+    landmarker.close()
+
+
+main()
