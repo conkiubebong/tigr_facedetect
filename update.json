@@ -5,8 +5,15 @@
   "domain": "vision",
   "use_when": "Detect faces or facial landmarks from Tigr without Python.",
   "keywords": ["face detection", "facial landmarks", "retinaface", "fan", "wflw", "nms", "onnx"],
-  "latest": "",
-  "versions": {},
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr_facedetect/releases/download/v0.1.0/tigr_facedetect-v0.1.0.zip",
+      "sha256": "aeb8555cbadee81395560f567ec255ba31eb3cc80e7d9dae4794716f8aac7093",
+      "date": "2026-12-30",
+      "dependencies": {"tigr_onnxruntime": "v0.1.0", "tigr_pixels": "v0.3.0"}
+    }
+  },
   "imports": ["facedetect"],
   "verified_targets": ["windows-x64"]
 }
